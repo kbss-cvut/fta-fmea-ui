@@ -24,6 +24,7 @@ services:
       - fta-fmea
       - fta-fmea-server
       - db-server
+      - db-server-auth
     environment:
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
       APP_ORIGIN: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}"
@@ -81,6 +82,45 @@ services:
       - ../shared/db-server/import:/root/graphdb-import:ro
       - db-server:/opt/graphdb/home
 
+  # Authenticating reverse proxy in front of db-server. Nginx routes public requests to /services/db-server/ through it,
+  # so only users logged in Keycloak can reach db-server from outside. Services inside the compose network keep
+  # accessing db-server directly at http://db-server:7200 without authentication.
+  db-server-auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:latest
+    container_name: ${RECORD_SET_NAME:-rm}-db-server-auth
+    expose:
+      - "4180"
+    restart: always
+    depends_on:
+      - db-server
+      - auth-server
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:4180"
+      OAUTH2_PROXY_UPSTREAMS: "http://db-server:7200/"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_PROVIDER: "keycloak-oidc"
+      OAUTH2_PROXY_CLIENT_ID: "db-server"
+      OAUTH2_PROXY_CLIENT_SECRET: "${DB_SERVER_AUTH_CLIENT_SECRET:?Set DB_SERVER_AUTH_CLIENT_SECRET in .env}"
+      OAUTH2_PROXY_REDIRECT_URL: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}${APP_ROOT_PATH:-}/services/db-server/oauth2/callback"
+      # Issuer is the public Keycloak URL (as in tokens); the other endpoints are called internally (browser login uses the public one).
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}${APP_ROOT_PATH:-}/services/auth/realms/${KC_REALM:-fta-fmea}"
+      OAUTH2_PROXY_LOGIN_URL: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}${APP_ROOT_PATH:-}/services/auth/realms/${KC_REALM:-fta-fmea}/protocol/openid-connect/auth"
+      OAUTH2_PROXY_REDEEM_URL: "http://auth-server:8080/realms/${KC_REALM:-fta-fmea}/protocol/openid-connect/token"
+      OAUTH2_PROXY_OIDC_JWKS_URL: "http://auth-server:8080/realms/${KC_REALM:-fta-fmea}/protocol/openid-connect/certs"
+      OAUTH2_PROXY_SCOPE: "openid profile email"
+      # Any user logged in Keycloak is allowed (users need not have a verified e-mail).
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_OIDC_EMAIL_CLAIM: "preferred_username"
+      OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_COOKIE_NAME: "_${RECORD_SET_NAME:-rm}_db_server_auth"
+      OAUTH2_PROXY_COOKIE_SECRET: "${DB_SERVER_AUTH_COOKIE_SECRET:?Set DB_SERVER_AUTH_COOKIE_SECRET in .env}"
+      OAUTH2_PROXY_COOKIE_SECURE: "${DB_SERVER_AUTH_COOKIE_SECURE:-false}"
+      # Logout from Keycloak removes the proxy session immediately (front-channel logout of the db-server client).
+      # Sessions ended in other ways (e.g. deleted in Keycloak admin console) are detected on the first request after this period.
+      OAUTH2_PROXY_COOKIE_REFRESH: "${DB_SERVER_AUTH_SESSION_CHECK_PERIOD:-1m}"
+
   auth-server-db:
     image: postgres:13
     container_name: ${RECORD_SET_NAME:-rm}-auth-server-db
@@ -119,14 +159,33 @@ services:
       VOCABULARY_USER_USERNAME: "http://xmlns.com/foaf/0.1/accountName"
       VOCABULARY_USER_EMAIL: "http://xmlns.com/foaf/0.1/mbox"
       ADD_ACCOUNTS: false
-      REALM_ID: "fta-fmea"
+      REALM_ID: "${KC_REALM:-fta-fmea}"
     expose:
       - "8080"
     volumes:
       - auth-server:/opt/keycloak/data
-      - ./keycloak:/opt/keycloak/data/import
+      - ./auth-server:/opt/keycloak/data/import
     depends_on:
       - auth-server-db
+
+  keycloak-config:
+    image: hashicorp/terraform:light
+    container_name: ${RECORD_SET_NAME:-rm}-keycloak-config
+    working_dir: /workspace
+    entrypoint: ["/workspace/run.sh", "auth-server", "8080", "${KC_REALM}"]
+    depends_on:
+      - auth-server-db
+    environment:
+      TF_VAR_kc_admin_user: "${KC_ADMIN_USER}"
+      TF_VAR_kc_admin_password: "${KC_ADMIN_PASSWORD}"
+      TF_VAR_kc_realm: "${KC_REALM:-fta-fmea}"
+      TF_VAR_kc_url: "http://auth-server:8080/"
+      TF_VAR_kc_access_token_lifespan: "${KC_ACCESS_TOKEN_LIFESPAN:-5m}"
+      TF_VAR_db_server_auth_client_secret: "${DB_SERVER_AUTH_CLIENT_SECRET:?Set DB_SERVER_AUTH_CLIENT_SECRET in .env}"
+      TF_VAR_db_server_auth_redirect_url: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}${APP_ROOT_PATH:-}/services/db-server/oauth2/callback"
+      TF_VAR_db_server_auth_sign_out_url: "${PUBLIC_ORIGIN:-http://localhost:${INTERNAL_HOST_PORT:-1235}}${APP_ROOT_PATH:-}/services/db-server/oauth2/sign_out"
+    volumes:
+      - ./keycloak-config:/workspace
 
 volumes:
   db-server:
