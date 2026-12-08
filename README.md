@@ -31,9 +31,11 @@ It is possible to run the tool using internal authorization or [Keycloak-based](
 
 1. Change the working directory using `cd ./deploy/keycloak-auth`
 2. Configure variables `KC_ADMIN_USER`, `KC_ADMIN_PASSWORD` within `.env` to access admin account of keycloak service
+3. To secure the db-server, the service that stores the data, in .env set variables `DB_SERVER_AUTH_CLIENT_SECRET` and
+      `DB_SERVER_AUTH_COOKIE_SECRET`. Set `DB_SERVER_AUTH_COOKIE_SECURE` to "true" when PUBLIC_ORIGIN uses https. For more information see [deploy/keycloak-auth/.env.example](../deploy/keycloak-auth/.env.example).
 4. Run `docker-compose up -d` to start the application.
-6. The application should be accessible at `http:/localhost:1235/`
-7. Configure users of the tool within keycloak admin interface `http:/localhost:1235/services/auth` using values of `KC_ADMIN_USER`, `KC_ADMIN_PASSWORD`
+5. The application should be accessible at `http:/localhost:1235/`
+6. Configure users of the tool within keycloak admin interface `http:/localhost:1235/services/auth` using values of `KC_ADMIN_USER`, `KC_ADMIN_PASSWORD`
 
 ## Configuration
 
